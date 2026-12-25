@@ -1,6 +1,5 @@
 import {
-  NL, CR, HEADERS, MIN_LISTING_TO_PEAK_PCT, MIN_FALL_PCT, MAX_FALL_PCT,
-  MIN_RECOVERY_PCT, MAX_RECOVERY_PCT, MIN_TODAY_GAIN_PCT, MAX_TODAY_GAIN_PCT,
+  NL, CR, HEADERS, MIN_TODAY_GAIN_PCT, MAX_TODAY_GAIN_PCT,
   MIN_RELATIVE_VOLUME, MIN_INTRADAY_RSI, MAX_INTRADAY_RSI, MAX_VWAP_STRETCH_PCT,
   MIN_RISK_REWARD_RATIO, DEAL_PROMOTER_KEYWORDS, GOOD_NEWS_KEYWORDS,
   BAD_NEWS_KEYWORDS, NON_INDIAN_EXCHANGE_KEYWORDS, INDIAN_CONTEXT_KEYWORDS,
@@ -202,7 +201,7 @@ export async function fetchSharedNiftyBanner() {
   return { banner: "🟡 Nifty 50: Neutral", niftyPct: 0 };
 }
 
-export async function fetchBatchGainMap(symbols, maxChecks = 25) {
+export async function fetchBatchGainMap(symbols, maxChecks = 35) {
   const gainMap = new Map();
   if (!Array.isArray(symbols) || symbols.length === 0 || maxChecks <= 0) {
     return { gainMap, subrequestsUsed: 0 };
@@ -244,77 +243,19 @@ export async function fetchBatchGainMap(symbols, maxChecks = 25) {
   return { gainMap, subrequestsUsed };
 }
 
-
-// Cookie-free batch fetcher: gets 250 stocks/min using 10 parallel /v8/finance/spark calls (25 symbols each)
+// Direct cookie-free 35-stock parallel fetcher (zero wasted subrequests)
 export async function fetchBatchQuotes300(symbols) {
-  const quoteMap = new Map();
-  if (!Array.isArray(symbols) || symbols.length === 0) {
-    return { quoteMap, subrequestsUsed: 0, mode: "EMPTY" };
-  }
-
-  const yHost = ["query1", "finance", "yahoo", "com"].join(".");
-  const targets = symbols.slice(0, 250); // 10 chunks x 25 symbols = 250 stocks in 10 subrequests
-  const chunkSize = 25;
-  const chunks = [];
-  for (let i = 0; i < targets.length; i += chunkSize) {
-    chunks.push(targets.slice(i, i + chunkSize));
-  }
-
-  let subrequestsUsed = 0;
-
-  await Promise.all(
-    chunks.map(async chunk => {
-      const nsList = chunk.map(s => `${s}.NS`).join(",");
-      const url = `https://${yHost}/v8/finance/spark?symbols=${encodeURIComponent(nsList)}&range=2d&interval=1d`;
-      try {
-        subrequestsUsed++;
-        const res = await fetchWithTimeout(
-          url,
-          {
-            headers: {
-              "User-Agent": HEADERS["User-Agent"],
-              "Accept": "application/json,*/*"
-            }
-          },
-          4500
-        );
-        if (!res.ok) return;
-        const json = await res.json();
-
-        for (const sym of chunk) {
-          const item = json?.[`${sym}.NS`] || json?.spark?.result?.find(r => r.symbol === `${sym}.NS`)?.response?.[0];
-          if (!item) continue;
-
-          const closes = (item.close || item.indicators?.quote?.[0]?.close || []).filter(v => typeof v === "number" && v > 0);
-          const metaPrev = Number(item.chartPreviousClose || item.previousClose || item.meta?.chartPreviousClose || 0);
-          const price = closes.length ? closes[closes.length - 1] : 0;
-          const prevClose = closes.length >= 2 ? closes[closes.length - 2] : metaPrev;
-
-          if (price > 0 && prevClose > 0) {
-            const pctToday = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
-            quoteMap.set(sym, { price, prevClose, pctToday });
-          }
-        }
-      } catch (e) {}
-    })
-  );
-
-  if (quoteMap.size > 0) {
-    return { quoteMap, subrequestsUsed, mode: "SPARK_BATCH_250" };
-  }
-
-  // Fallback if spark is temporarily unreachable
-  const fallback = await fetchBatchGainMap(symbols, 25);
+  const { gainMap, subrequestsUsed } = await fetchBatchGainMap(symbols, 35);
   return {
-    quoteMap: fallback.gainMap,
-    subrequestsUsed: subrequestsUsed + fallback.subrequestsUsed,
-    mode: "FALLBACK_25"
+    quoteMap: gainMap,
+    subrequestsUsed,
+    mode: "DIRECT_CHART_35"
   };
 }
 
 export function isStrictlyIndianNseNews(upperHeadline, upperChannel, sym, companyName) {
   if (NON_INDIAN_EXCHANGE_KEYWORDS.some(badEx => upperHeadline.includes(badEx))) {
-      return false;
+    return false;
   }
 
   const escapedSym = escapeRegExpSafe(sym);
@@ -349,7 +290,7 @@ export async function checkGate1GlobalNews(sym, companyName = "") {
   const todayStr = nowIst.toISOString().slice(0, 10);
 
   const matched = [];
-  const seen = new Set();
+    const seen = new Set();
   const channels = new Set();
   const dealMatches = [];
   let badNewsHits = 0;
@@ -606,7 +547,7 @@ export async function analyzeIntradayFusion(sym, companyName = "", sharedNifty =
   const atr14 = atrCount > 0 ? Number((atrSum / atrCount).toFixed(2)) : Number((price * 0.02).toFixed(2));
 
   const rawStopLoss = Math.min(vwap * 0.996, recentSwingLow * 0.998);
-    const minRisk = price * 0.006;
+  const minRisk = price * 0.006;
   const maxRisk = Math.max(atr14 * 0.85, price * 0.025);
   const riskPerShare = Number(Math.min(Math.max(price - rawStopLoss, minRisk), maxRisk).toFixed(2));
   const stopLoss = Number((price - riskPerShare).toFixed(2));
@@ -630,7 +571,7 @@ export async function analyzeIntradayFusion(sym, companyName = "", sharedNifty =
     if (validBars[i].low < validBars[lowIdx].low) lowIdx = i;
   }
   const lowPrice = Number(Math.min(validBars[lowIdx].low, price).toFixed(2));
-  const lowDate = formatDateDmy(validBars[lowIdx].ts);
+    const lowDate = formatDateDmy(validBars[lowIdx].ts);
   const fallFromPeakPct = athPrice > 0 ? Number((((lowPrice - athPrice) / athPrice) * 100).toFixed(1)) : 0;
   const recoveryPct = lowPrice > 0 ? Number((((price - lowPrice) / lowPrice) * 100).toFixed(1)) : 0;
 
@@ -640,7 +581,7 @@ export async function analyzeIntradayFusion(sym, companyName = "", sharedNifty =
   const rsiPass = rsi14 === null || (rsi14 >= MIN_INTRADAY_RSI && rsi14 <= MAX_INTRADAY_RSI);
   const rrPass = rrRatio >= MIN_RISK_REWARD_RATIO && targetPrice <= price + atr14 * 1.5;
 
-  const reject_reasons = [];
+  const reject_reasons = new Array();
   if (!gainPass) reject_reasons.push(`Gain Range Failed: ${pctToday}% (needs +${MIN_TODAY_GAIN_PCT}% to +${MAX_TODAY_GAIN_PCT}%)`);
   if (!vwapTrendPass) reject_reasons.push(`VWAP/Anti-FOMO Failed: Price ₹${price} vs VWAP ₹${vwap} (+${vwapDiffPct}%, max +${MAX_VWAP_STRETCH_PCT}%)`);
   if (!volumeFlowPass) reject_reasons.push(`Volume/OrderFlow Failed: RelVol ${relVol}x (min ${MIN_RELATIVE_VOLUME}x), BuyVol ${buyPct}%`);
@@ -736,20 +677,20 @@ export function buildTelegramMessage(res, alertNumberToday = 1) {
   const lines = [
     `⚡ <b>Intraday Alert #${alertNumberToday}</b> | Fusion Score: <b>${res.fusionScore}/100</b> | ${res.niftyBanner}`,
     `🕒 <b>Session:</b> ${sessionBanner}`,
-    ``,
+    "",
     `🟢 <b>${res.symbol} — Live Price: ₹${res.price} (${sign}${res.pctToday}% today)</b>`,
     `✅ <b>Checklist Passed:</b> Trend + VWAP Anti-FOMO + Volume Flow + Catalyst + R:R ${res.rrRatio}:1`,
-    ``,
+    "",
     `🎯 <b>Intraday Trade Plan (R:R 1:${res.rrRatio}):</b>`,
     `  • <b>Entry Zone:</b> ₹${res.price} (VWAP: ₹${res.vwap} | +${res.vwapDiffPct}% above VWAP)`,
     `  • <b>Stop-Loss:</b> ₹${res.stopLoss} (${slPct}% | Risk: ₹${res.riskPerShare}/sh)`,
     `  • <b>Target (1:2 R:R):</b> ₹${res.targetPrice} (+${tgtPct}% | 14D ATR: ₹${res.atr14})`,
     `  • <b>SEBI Square-Off Reminder:</b> Cash MIS 3:10 PM | F&O CAS 3:15–3:35 PM (Auto-Exit 3:20 PM)`,
-    ``,
+    "",
     `📰 <b>News & Sentiment Stream (${channelCount} Channel(s) | Score ${res.gate1.sentimentScore}/100):</b>`
   ];
 
-  const items = res.gate1?.items || [];
+  const items = res.gate1?.items || new Array();
   for (const item of items.slice(0, 3)) {
     const safeTitle = item.headline.replace(/</g, "&lt;").replace(/>/g, "&gt;");
     lines.push(
@@ -759,7 +700,7 @@ export function buildTelegramMessage(res, alertNumberToday = 1) {
 
   lines.push(
     `  🔗 <a href="${nseUrl}">Open NSE Live Quote</a>`,
-    ``,
+    "",
     `📊 <b>Intraday Order Flow & Technicals:</b>`,
     `  • <b>Today Range:</b> Low ₹${res.dayLow} — High ₹${res.dayHigh}`,
     `  • <b>Buy Vol:</b> ${res.buyVol.toLocaleString("en-IN")} (${res.buyPct}% | ₹${res.buyValCr} Cr)`,
@@ -771,4 +712,5 @@ export function buildTelegramMessage(res, alertNumberToday = 1) {
 
   return lines.join("\n");
 }
+
 
