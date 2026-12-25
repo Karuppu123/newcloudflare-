@@ -1,7 +1,11 @@
+
 {
   "name": "newcloudflare-",
   "main": "index.js",
   "compatibility_date": "2025-05-01",
+  "observability": {
+    "enabled": true
+  },
   "triggers": {
     "crons": ["* * * * *"]
   }
