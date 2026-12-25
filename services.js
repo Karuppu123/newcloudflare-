@@ -244,6 +244,8 @@ export async function fetchBatchGainMap(symbols, maxChecks = 25) {
   return { gainMap, subrequestsUsed };
 }
 
+
+// Cookie-free batch fetcher: gets 250 stocks/min using 10 parallel /v8/finance/spark calls (25 symbols each)
 export async function fetchBatchQuotes300(symbols) {
   const quoteMap = new Map();
   if (!Array.isArray(symbols) || symbols.length === 0) {
@@ -251,42 +253,61 @@ export async function fetchBatchQuotes300(symbols) {
   }
 
   const yHost = ["query1", "finance", "yahoo", "com"].join(".");
-  const nsSymbols = symbols.map(s => `${s}.NS`).join(",");
-  const url = `https://${yHost}/v7/finance/quote?symbols=${encodeURIComponent(nsSymbols)}`;
+  const targets = symbols.slice(0, 250); // 10 chunks x 25 symbols = 250 stocks in 10 subrequests
+  const chunkSize = 25;
+  const chunks = [];
+  for (let i = 0; i < targets.length; i += chunkSize) {
+    chunks.push(targets.slice(i, i + chunkSize));
+  }
 
-  try {
-    const res = await fetchWithTimeout(
-      url,
-      {
-        headers: {
-          "User-Agent": HEADERS["User-Agent"],
-          "Accept": "application/json,*/*"
-        }
-      },
-      5000
-    );
-    if (res.ok) {
-      const json = await res.json();
-      const results = json?.quoteResponse?.result || [];
-      for (const item of results) {
-        const rawSym = String(item.symbol || "").replace(/\.NS$/i, "").toUpperCase();
-        const price = Number(item.regularMarketPrice || 0);
-        const prevClose = Number(item.regularMarketPreviousClose || 0);
-        if (rawSym && price > 0 && prevClose > 0) {
-          const pctToday = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
-          quoteMap.set(rawSym, { price, prevClose, pctToday });
-        }
-      }
-      if (quoteMap.size > 0) {
-        return { quoteMap, subrequestsUsed: 1, mode: "BATCH_300" };
-      }
-    }
-  } catch (e) {}
+  let subrequestsUsed = 0;
 
+  await Promise.all(
+    chunks.map(async chunk => {
+      const nsList = chunk.map(s => `${s}.NS`).join(",");
+      const url = `https://${yHost}/v8/finance/spark?symbols=${encodeURIComponent(nsList)}&range=2d&interval=1d`;
+      try {
+        subrequestsUsed++;
+        const res = await fetchWithTimeout(
+          url,
+          {
+            headers: {
+              "User-Agent": HEADERS["User-Agent"],
+              "Accept": "application/json,*/*"
+            }
+          },
+          4500
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+
+        for (const sym of chunk) {
+          const item = json?.[`${sym}.NS`] || json?.spark?.result?.find(r => r.symbol === `${sym}.NS`)?.response?.[0];
+          if (!item) continue;
+
+          const closes = (item.close || item.indicators?.quote?.[0]?.close || []).filter(v => typeof v === "number" && v > 0);
+          const metaPrev = Number(item.chartPreviousClose || item.previousClose || item.meta?.chartPreviousClose || 0);
+          const price = closes.length ? closes[closes.length - 1] : 0;
+          const prevClose = closes.length >= 2 ? closes[closes.length - 2] : metaPrev;
+
+          if (price > 0 && prevClose > 0) {
+            const pctToday = Number((((price - prevClose) / prevClose) * 100).toFixed(2));
+            quoteMap.set(sym, { price, prevClose, pctToday });
+          }
+        }
+      } catch (e) {}
+    })
+  );
+
+  if (quoteMap.size > 0) {
+    return { quoteMap, subrequestsUsed, mode: "SPARK_BATCH_250" };
+  }
+
+  // Fallback if spark is temporarily unreachable
   const fallback = await fetchBatchGainMap(symbols, 25);
   return {
     quoteMap: fallback.gainMap,
-    subrequestsUsed: 1 + fallback.subrequestsUsed,
+    subrequestsUsed: subrequestsUsed + fallback.subrequestsUsed,
     mode: "FALLBACK_25"
   };
 }
