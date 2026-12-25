@@ -9,7 +9,7 @@ import {
 
 const memoryAlertCache = new Map();
 let memoryCursor = 0;
-const SLICE_SIZE = 300;
+const SLICE_SIZE = 250;
 const MAX_TOTAL_SUBREQUESTS = 44;
 
 function getTodayIstStr() {
