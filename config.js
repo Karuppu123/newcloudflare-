@@ -18,14 +18,14 @@ export const HEADERS = {
 export const MIN_TODAY_GAIN_PCT = 2.5;
 export const MAX_TODAY_GAIN_PCT = 5.0;
 
-// Intraday Technical & Risk Checklist Thresholds (from your flowchart)
-export const MIN_RELATIVE_VOLUME = 1.2;     // Volume confirmation >= 1.2x 20D average
-export const MIN_INTRADAY_RSI = 52.0;       // Bullish trend momentum (52 to 75, avoids overbought >78)
+// Intraday Technical & Risk Checklist Thresholds
+export const MIN_RELATIVE_VOLUME = 1.2;
+export const MIN_INTRADAY_RSI = 52.0;
 export const MAX_INTRADAY_RSI = 78.0;
-export const MAX_VWAP_STRETCH_PCT = 2.2;    // Anti-FOMO: don't chase >2.2% above VWAP
-export const MIN_RISK_REWARD_RATIO = 2.0;   // Flowchart rule: R:R must be >= 2.0
+export const MAX_VWAP_STRETCH_PCT = 2.2;
+export const MIN_RISK_REWARD_RATIO = 2.0;
 
-// Gate 2 & Gate 3 Structural Swing/Positional Context (kept for confluence scoring)
+// Structural Swing Context
 export const MIN_LISTING_TO_PEAK_PCT = 0.0;
 export const MIN_FALL_PCT = 60.0;
 export const MAX_FALL_PCT = 95.0;
