@@ -9,8 +9,8 @@ import {
 
 const memoryAlertCache = new Map();
 let memoryCursor = 0;
-const SLICE_SIZE = 250;
-const MAX_TOTAL_SUBREQUESTS = 44;
+const SLICE_SIZE = 35;
+const MAX_TOTAL_SUBREQUESTS = 46;
 
 function getTodayIstStr() {
   return new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
@@ -79,13 +79,30 @@ async function getTrackerState(env, totalStocks) {
     if (key !== todayTag) memoryAlertCache.delete(key);
   }
 
-  const fallbackSet = memoryAlertCache.get(todayTag) || new Set();
+  let fallbackSet = memoryAlertCache.get(todayTag) || new Set();
   let cursor = memoryCursor % totalStocks;
+
+  // 1. Read durable cursor + alerted set from Cloudflare Edge Cache (0 subrequests)
+  try {
+    const cache = caches.default;
+    const stateUrl = new Request(`https://screener-state.internal{todayTag}`);
+    const cached = await cache.match(stateUrl);
+    if (cached) {
+      const data = await cached.json();
+      if (typeof data.cursor === "number" && data.cursor >= 0) {
+        cursor = data.cursor % totalStocks;
+      }
+      if (Array.isArray(data.alerted)) {
+        fallbackSet = new Set([...fallbackSet, ...data.alerted]);
+      }
+    }
+  } catch (e) {}
 
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
     return { todayTag, set: fallbackSet, cursor, messageId: null, subrequestsUsed: 0 };
   }
 
+  // 2. Sync with Telegram pinned message if configured
   let subrequestsUsed = 0;
   try {
     subrequestsUsed++;
@@ -95,13 +112,15 @@ async function getTrackerState(env, totalStocks) {
 
     if (pinnedText.startsWith(todayTag)) {
       const lines = pinnedText.split("\n");
-      const symTokens = [];
+      const symTokens = new Array();
 
       for (const line of lines.slice(1)) {
         const trimmed = line.trim();
         if (trimmed.startsWith("CURSOR:")) {
-          const parsed = parseInt(trimmed.split(":")[1], 10);
-          if (!Number.isNaN(parsed) && parsed >= 0) cursor = parsed % totalStocks;
+          const parsed = parseInt(trimmed.split(":").at(1), 10);
+          if (!Number.isNaN(parsed) && parsed >= 0) {
+            cursor = Math.max(cursor, parsed) % totalStocks;
+          }
           continue;
         }
         if (trimmed.startsWith("MODE:") || trimmed.startsWith("BATCH:")) continue;
@@ -136,8 +155,23 @@ async function getTrackerState(env, totalStocks) {
 async function saveTrackerState(env, state) {
   memoryAlertCache.set(state.todayTag, state.set);
   memoryCursor = state.cursor;
+
+  // 1. Always save cursor + alerted list to Cloudflare Edge Cache (0 subrequests)
+  try {
+    const cache = caches.default;
+    const stateUrl = new Request(`https://screener-state.internal{state.todayTag}`);
+    await cache.put(
+      stateUrl,
+      new Response(
+        JSON.stringify({ cursor: state.cursor, alerted: [...state.set] }),
+        { headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=86400" } }
+      )
+    );
+  } catch (e) {}
+
   if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return 0;
 
+  // 2. Also update Telegram pinned message
   let subrequestsUsed = 0;
   const listStr = [...state.set].join(", ");
   const text = `${state.todayTag}\nMODE:CONTINUOUS_INTRADAY_1BY1_FUSION\nCURSOR:${state.cursor}\n${listStr || "NONE"}`.slice(0, 4000);
@@ -182,7 +216,7 @@ export async function runContinuousIntradayScan(env) {
   const trackerState = await getTrackerState(env, totalStocks);
   subrequestsActual += trackerState.subrequestsUsed;
 
-  // Sequential 300-stock slice starting from exact saved cursor
+  // Sequential 35-stock slice starting from exact saved cursor
   const startIdx = trackerState.cursor;
   const endIdx = Math.min(startIdx + SLICE_SIZE, totalStocks);
   const windowEntries = entries.slice(startIdx, endIdx);
@@ -193,25 +227,21 @@ export async function runContinuousIntradayScan(env) {
   ]);
   subrequestsActual += batchRes.subrequestsUsed + 1;
 
-  const passedStocks = [];
-  const diagnostics = [];
+  const passedStocks = new Array();
+  const diagnostics = new Array();
   let evaluatedCount = 0;
   let gainMatchedCount = 0;
   let deepCheckedCount = 0;
   let nextCursor = endIdx >= totalStocks ? 0 : endIdx;
 
   for (let i = 0; i < windowEntries.length; i++) {
-    const entry = windowEntries[i];
+    const entry = windowEntries.at(i);
     const absoluteIdx = startIdx + i;
     evaluatedCount++;
 
     if (trackerState.set.has(entry.symbol)) continue;
 
     const q = batchRes.quoteMap.get(entry.symbol);
-    if (!q && batchRes.mode === "FALLBACK_25" && i >= 25) {
-      nextCursor = absoluteIdx;
-      break;
-    }
     if (!q) continue;
 
     if (q.pctToday < MIN_TODAY_GAIN_PCT || q.pctToday > MAX_TODAY_GAIN_PCT) {
@@ -220,7 +250,7 @@ export async function runContinuousIntradayScan(env) {
 
     gainMatchedCount++;
 
-    // Pause cursor right here if subrequest budget nears 44 so zero stocks are missed
+    // Pause cursor right here if subrequest budget nears 46 so zero stocks are missed
     if (subrequestsActual + 4 > MAX_TOTAL_SUBREQUESTS) {
       nextCursor = absoluteIdx;
       break;
@@ -248,7 +278,7 @@ export async function runContinuousIntradayScan(env) {
   passedStocks.sort((a, b) => (b.fusionScore || 0) - (a.fusionScore || 0));
 
   let alertsSent = 0;
-  const telegramErrors = [];
+  const telegramErrors = new Array();
 
   for (const stock of passedStocks) {
     if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) {
@@ -272,7 +302,7 @@ export async function runContinuousIntradayScan(env) {
       disable_web_page_preview: true
     });
 
-    if (res?.ok) {
+        if (res?.ok) {
       alertsSent++;
       diagnostics.push({
         symbol: stock.symbol,
@@ -304,7 +334,7 @@ export async function runContinuousIntradayScan(env) {
     scannedRange: `Stock #${startIdx + 1} to #${startIdx + evaluatedCount} (Next Cursor: #${nextCursor + 1})`,
     quoteFetchMode: batchRes.mode,
     batchQuotesFetched: batchRes.quoteMap.size,
-        gainMatchedCount,
+    gainMatchedCount,
     deepCheckedCount,
     passedCount: passedStocks.length,
     alertsSent,
@@ -362,7 +392,7 @@ export default {
     return Response.json(
       {
         status: "ok",
-        mode: "NSE Continuous 24/7 Intraday 1-by-1 Fusion Screener (300/min, ~9-min full sweep, SEBI CAS & Risk Checklist)",
+        mode: "NSE Continuous 24/7 Intraday 1-by-1 Fusion Screener (35/min direct cookie-free, SEBI CAS & Risk Checklist)",
         currentSession: getNseIntradaySessionInfo(),
         endpoints: ["/api/scan-intraday", "/api/analyze-intraday?sym=RELIANCE", "/api/test-telegram?sym=RELIANCE"]
       },
